@@ -1,0 +1,706 @@
+import os
+import time
+import re
+import json
+import sqlite3
+import random
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+import altair as alt
+from google import genai
+from google.genai import types
+
+APP_DIR = Path(__file__).parent
+DB_PATH = APP_DIR / "The Orator.db"
+DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+def safe_generate(client, contents, config=None):
+    models_to_try = [DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+    last_error = None
+    for attempt in range(3):
+        for model_name in models_to_try:
+            try:
+                if config:
+                    return client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    )
+                return client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                )
+            except Exception as err:
+                last_error = err
+                if "503" in str(err) or "UNAVAILABLE" in str(err):
+                    time.sleep(2)
+                    continue
+                raise err
+    raise last_error
+
+st.set_page_config(
+    page_title="The Orator",
+    page_icon="🎙️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# ---------------------------- Persistence ----------------------------
+
+def get_connection():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def initialize_database():
+    with get_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                topic TEXT NOT NULL,
+                stance TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                score REAL NOT NULL,
+                logic REAL,
+                clarity REAL,
+                evidence REAL,
+                persuasion REAL,
+                delivery REAL,
+                transcript TEXT,
+                feedback_json TEXT
+            )
+        """)
+        conn.commit()
+
+def save_session(topic, stance, mode, data):
+    rubric = data.get("argument_scores", {})
+    delivery = data.get("delivery_score", 0)
+    with get_connection() as conn:
+        conn.execute("""
+            INSERT INTO sessions (
+                created_at, topic, stance, mode, score, logic, clarity,
+                evidence, persuasion, delivery, transcript, feedback_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            datetime.now().isoformat(timespec="seconds"),
+            topic, stance, mode, float(data.get("overall_score", 0)),
+            float(rubric.get("Logic", 0)),
+            float(rubric.get("Clarity", 0)),
+            float(rubric.get("Evidence", 0)),
+            float(rubric.get("Persuasiveness", 0)),
+            float(delivery),
+            data.get("transcript", ""),
+            json.dumps(data, ensure_ascii=False),
+        ))
+        conn.commit()
+
+def load_sessions(limit=200):
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM sessions ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return pd.DataFrame([dict(row) for row in rows])
+
+initialize_database()
+
+# ---------------------------- Session state ----------------------------
+
+defaults = {
+    "latest_data": None,
+    "latest_topic": "",
+    "latest_stance": "",
+    "latest_mode": "",
+    "chat_messages": [],
+    "research_result": None,
+    "selected_topic": "",
+    "theme": "Dark",
+    "model_name": DEFAULT_MODEL,
+}
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+# ---------------------------- Styling ----------------------------
+
+def apply_theme(theme):
+    if theme == "Dark":
+        bg, panel, text, muted, border, accent = (
+            "#0B1220", "#121D30", "#F1F5F9", "#A8B5C8", "#26354B", "#76A9FA"
+        )
+    else:
+        bg, panel, text, muted, border, accent = (
+            "#F4F7FB", "#FFFFFF", "#172033", "#64748B", "#DCE4EF", "#315EAA"
+        )
+    st.markdown(f"""
+    <style>
+    header[data-testid="stHeader"] {{ background: transparent !important; }}
+header[data-testid="stHeader"] * {{ color: {text} !important; fill: {text} !important; }}
+        section[data-testid="stSidebar"] * {{ color: {text} !important; }}
+[data-testid="stMetricValue"], [data-testid="stMetricLabel"], [data-testid="stMetricDelta"] {{ color: {text} !important; }}
+.stApp h1, .stApp h2, .stApp h3, .stApp p, .stApp label, .stApp span {{ color: {text} !important; }}
+input, textarea, div[data-baseweb="select"] > div {{ background-color: {panel} !important; color: {text} !important; border: 1px solid {border} !important; }}
+        div[data-baseweb="select"] span, div[data-baseweb="select"] svg {{ color: {text} !important; fill: {text} !important; }}
+    .stApp {{ background: {bg}; color: {text}; }}
+    [data-testid="stSidebar"] {{ background: {panel}; border-right: 1px solid {border}; }}
+    [data-testid="stMetric"] {{
+        background: {panel}; border: 1px solid {border};
+        padding: 15px 16px; border-radius: 14px;
+    }}
+    [data-testid="stMetricLabel"] p {{ color: {muted} !important; }}
+    .hero {{
+        background: linear-gradient(120deg, {panel}, {bg});
+        border: 1px solid {border}; border-radius: 20px;
+        padding: 28px 30px; margin-bottom: 18px;
+    }}
+    .hero h1 {{ color: {text}; margin: 0; font-size: 2.1rem; }}
+    .hero p {{ color: {muted}; margin: 8px 0 0 0; }}
+    .section-note {{ color: {muted}; font-size: .92rem; }}
+    .small-card {{
+        background: {panel}; border: 1px solid {border};
+        border-radius: 15px; padding: 16px; min-height: 112px;
+    }}
+    .small-card .kicker {{ color: {muted}; font-size: .8rem; }}
+    .small-card .value {{ color: {text}; font-size: 1.45rem; font-weight: 700; }}
+    div.stButton > button {{ border-radius: 10px; min-height: 2.6rem; }}
+    </style>
+    """, unsafe_allow_html=True)
+
+# ---------------------------- AI helpers ----------------------------
+
+def get_client(api_key):
+    return genai.Client(api_key=api_key)
+
+def extract_json(text):
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("The AI response did not contain a JSON object.")
+    return json.loads(cleaned[start:end + 1])
+
+def generate_text(client, model, prompt, contents=None, json_mode=False):
+    payload = contents if contents is not None else prompt
+    config = None
+    if json_mode:
+        config = types.GenerateContentConfig(response_mime_type="application/json")
+    response = safe_generate(
+        client, contents=payload, config=config
+    )
+    return response.text or ""
+
+def analyze_argument(api_key, model, topic, stance, level, typed_text, audio_file):
+    client = get_client(api_key)
+    rubric_prompt = f"""
+You are a fair school debate adjudicator and public-speaking coach.
+Topic: {topic}
+Student stance: {stance}
+Judging level: {level}
+
+Evaluate the student's argument. Return ONLY valid JSON with this schema:
+{{
+ "transcript": "transcription or supplied text",
+ "overall_score": 7.5,
+ "argument_scores": {{"Logic": 7, "Clarity": 8, "Evidence": 6, "Persuasiveness": 7}},
+ "delivery_score": 7,
+ "delivery_observations": ["Observation supported by the audio, or say not assessable from text"],
+ "tone_feedback": "Specific, constructive feedback",
+ "estimated_duration_sec": 30,
+ "fallacy_name": "None detected or a specific fallacy",
+ "fallacy_explanation": "Why it is or is not present",
+ "fallacy_fix": "A practical improvement",
+ "strengths": ["strength 1", "strength 2"],
+ "weaknesses": ["weakness 1", "weakness 2"],
+ "rebuttal": "A strong opposing-side response",
+ "cross_question": "One probing question",
+ "stronger_rewrite": "A stronger version preserving the student's position",
+ "actionable_tip": "One specific practice task",
+ "argument_map": [
+   {{"claim": "main claim", "reason": "supporting reason", "evidence_needed": "what evidence would strengthen it"}}
+ ]
+}}
+
+Rules:
+- Score each criterion from 0 to 10, consistently and fairly.
+- Do not invent studies, statistics, quotations, or citations.
+- If text-only, do not claim to measure voice, pitch, confidence or vocal tone.
+- If audio is supplied, describe only observable audio qualities and label uncertain judgments.
+- Be encouraging but candid. Avoid generic praise.
+- Distinguish factual accuracy from persuasive delivery.
+"""
+    contents = [rubric_prompt]
+    if audio_file is not None:
+        contents.append(types.Part.from_bytes(
+            data=audio_file.getvalue(),
+            mime_type=getattr(audio_file, "type", None) or "audio/wav"
+        ))
+    else:
+        contents.append("Student's argument:\n" + typed_text)
+    raw = generate_text(client, model, rubric_prompt, contents, json_mode=True)
+    data = extract_json(raw)
+    transcript = data.get("transcript") or typed_text
+    words = re.findall(r"\b[\w']+\b", transcript.lower())
+    duration = max(1, int(data.get("estimated_duration_sec", 30) or 30))
+    data["word_count"] = len(words)
+    data["wpm"] = round(len(words) / duration * 60) if words else 0
+    fillers = {"um", "uh", "erm", "basically", "actually", "literally"}
+    data["filler_count"] = sum(1 for word in words if word in fillers)
+    return data
+
+def chat_reply(api_key, model, topic, stance, level, messages, user_text):
+    client = get_client(api_key)
+    opposite = "AGAINST" if stance == "FOR" else "FOR"
+    history = "\n".join(
+        f"{m['role'].upper()}: {m['content']}" for m in messages[-10:]
+    )
+    prompt = f"""
+Act as a respectful but challenging debate opponent.
+Motion: {topic}
+Your side: {opposite}
+Student's side: {stance}
+Difficulty: {level}
+Conversation so far:
+{history}
+Latest student response: {user_text}
+Respond in 3-5 concise sentences. Challenge the reasoning, not the person.
+Use no fabricated statistics or sources. End with one focused question.
+"""
+    return generate_text(client, model, prompt).strip()
+
+def research_brief(api_key, model, topic):
+    client = get_client(api_key)
+    prompt = f"""
+Prepare a debate research brief for this motion: {topic}
+Return clear sections:
+1. Neutral explanation of the motion
+2. Three arguments FOR, each with reasoning and evidence to look for
+3. Three arguments AGAINST, each with reasoning and evidence to look for
+4. Likely rebuttals for both sides
+5. Five cross-examination questions
+6. Key terms to define
+7. Possible biases or assumptions
+8. A short list of search phrases the student can use to verify evidence.
+
+IMPORTANT: Do not invent citations, publications, statistics or named studies.
+Clearly label factual claims that require independent verification.
+"""
+    return generate_text(client, model, prompt)
+
+# ---------------------------- Sidebar ----------------------------
+
+with st.sidebar:
+    st.markdown("## 🎙️ The Orator 🎙️")
+    st.caption("AI Debate & Public Speaking Studio")
+    st.session_state.theme = st.selectbox(
+        "Appearance", ["Dark", "Light"],
+        index=0 if st.session_state.theme == "Dark" else 1
+    )
+    apply_theme(st.session_state.theme)
+
+    st.divider()
+    page = st.radio(
+        "WORKSPACE",
+        ["Overview", "Debate Arena", "AI Research Lab", "Performance Lab", "Challenges", "Session Library"],
+        label_visibility="visible"
+    )
+    st.divider()
+    api_key = st.text_input(
+        "Gemini API key",
+        type="password",
+        value=os.getenv("GEMINI_API_KEY", ""),
+        help="Used only for AI requests. You can set GEMINI_API_KEY as an environment variable."
+    )
+    model_name = st.text_input(
+        "Gemini model",
+        value=st.session_state.model_name,
+        help="Default: gemini-3.5-flash-lite. Change this if your account uses another supported model."
+    )
+    st.session_state.model_name = model_name.strip() or DEFAULT_MODEL
+    st.caption("Your API key is not saved in the SQLite session database.")
+    st.divider()
+    st.caption("Practice • Reason • Persuade")
+
+apply_theme(st.session_state.theme)
+
+# ---------------------------- Shared helpers ----------------------------
+
+def require_api_key():
+    if not api_key:
+        st.error("Add your Gemini API key in the sidebar to use AI features.")
+        return False
+    return True
+
+def render_hero(title, subtitle, eyebrow="The Orator"):
+    st.markdown(
+        f'<div class="hero"><div class="section-note">{eyebrow}</div>'
+        f'<h1>{title}</h1><p>{subtitle}</p></div>',
+        unsafe_allow_html=True
+    )
+
+def render_analysis(data):
+    st.subheader("Your evaluation")
+    a, b, c, d = st.columns(4)
+    a.metric("Overall score", f"{float(data.get('overall_score', 0)):.1f}/10")
+    b.metric("Words", data.get("word_count", 0))
+    c.metric("Estimated pace", f"{data.get('wpm', 0)} WPM")
+    d.metric("Filler words", data.get("filler_count", 0))
+
+    rubric = data.get("argument_scores", {})
+    if rubric:
+        rubric_df = pd.DataFrame(
+            [{"Criterion": k, "Score": float(v)} for k, v in rubric.items()]
+        )
+        chart = alt.Chart(rubric_df).mark_bar(
+            cornerRadiusEnd=5
+        ).encode(
+            x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 10])),
+            y=alt.Y("Criterion:N", sort="-x"),
+            tooltip=["Criterion", "Score"]
+        ).properties(height=190, title="Argument rubric")
+        st.altair_chart(chart, use_container_width=True)
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("#### What worked")
+        for item in data.get("strengths", []):
+            st.success(item)
+    with right:
+        st.markdown("#### What to improve")
+        for item in data.get("weaknesses", []):
+            st.warning(item)
+
+    st.markdown("#### Delivery feedback")
+    st.write(data.get("tone_feedback", "No delivery feedback returned."))
+    for item in data.get("delivery_observations", []):
+        st.write("• " + str(item))
+
+    st.markdown("#### Logical fallacy check")
+    st.write(f"**{data.get('fallacy_name', 'Not specified')}**")
+    st.write(data.get("fallacy_explanation", ""))
+    st.info(data.get("fallacy_fix", ""))
+    st.markdown("#### Stronger version of your argument")
+    st.write(data.get("stronger_rewrite", ""))
+    st.markdown("#### Opponent's rebuttal")
+    st.write(data.get("rebuttal", ""))
+    st.markdown("#### Cross-examination question")
+    st.write(data.get("cross_question", ""))
+    st.markdown("#### Next practice task")
+    st.write(data.get("actionable_tip", ""))
+
+    with st.expander("View transcript and argument map"):
+        st.write(data.get("transcript", ""))
+        mapping = data.get("argument_map", [])
+        if mapping:
+            st.dataframe(pd.DataFrame(mapping), use_container_width=True, hide_index=True)
+
+    report = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "topic": st.session_state.latest_topic,
+        "stance": st.session_state.latest_stance,
+        "mode": st.session_state.latest_mode,
+        "evaluation": data,
+    }
+    st.download_button(
+        "⬇️ Download evaluation report (JSON)",
+        data=json.dumps(report, indent=2, ensure_ascii=False),
+        file_name="The Orator_evaluation.json",
+        mime="application/json",
+        key="download_json_report"
+    )
+    st.download_button(
+        "⬇️ Download transcript (TXT)",
+        data=data.get("transcript", ""),
+        file_name="The Orator_transcript.txt",
+        mime="text/plain",
+        key="download_txt_transcript"
+    )
+
+# ---------------------------- Overview ----------------------------
+
+if page == "Overview":
+    render_hero("Think. Speak. Convince.", "A personal AI-powered studio to sharpen your arguments and become a more confident speaker.")
+    history = load_sessions()
+    total = len(history)
+    avg = float(history["score"].mean()) if total else 0
+    best = float(history["score"].max()) if total else 0
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Practice sessions", total)
+    c2.metric("Average score", f"{avg:.1f}/10" if total else "—")
+    c3.metric("Personal best", f"{best:.1f}/10" if total else "—")
+    c4.metric("Training status", "Getting started" if total < 3 else "Building momentum")
+    st.markdown("### Your workspace")
+    tiles = [
+        ("🎤", "Debate Arena", "Record or type an argument and receive structured AI feedback."),
+        ("🧠", "AI Research Lab", "Explore both sides of a motion and prepare rebuttals."),
+        ("📊", "Performance Lab", "Compare attempts and discover your strongest skills."),
+        ("🏆", "Challenges", "Practise with random topics and timed rounds."),
+    ]
+    cols = st.columns(2)
+    for i, (emoji, title, desc) in enumerate(tiles):
+        with cols[i % 2]:
+            st.markdown(
+                f'<div class="small-card"><div class="kicker">{emoji} WORKSPACE</div>'
+                f'<div class="value">{title}</div><p>{desc}</p></div>',
+                unsafe_allow_html=True
+            )
+            st.write("")
+    if total:
+        st.markdown("### Recent practice")
+        st.dataframe(history[["created_at", "topic", "stance", "score", "mode"]].head(5),
+                     use_container_width=True, hide_index=True)
+    else:
+        st.info("Your practice history will appear here after your first evaluated debate.")
+    st.caption("Scores are coaching estimates generated by AI, not official competition results.")
+
+# ---------------------------- Debate Arena ----------------------------
+
+elif page == "Debate Arena":
+    render_hero("The Debate Arena", "Make your case. Face an opponent. Learn from every round.")
+    topic_presets = [
+        "Social media should be restricted for students under 16",
+        "Artificial intelligence will create more jobs than it replaces",
+        "Schools should replace some exams with project-based assessment",
+        "Online learning can be as effective as classroom learning",
+        "Students should be allowed to use AI tools for schoolwork",
+        "Custom topic"
+    ]
+    selected = st.selectbox("Debate motion", topic_presets)
+    topic = st.text_input("Enter your own motion", value="Electric vehicles should be encouraged over petrol vehicles") if selected == "Custom topic" else selected
+    c1, c2 = st.columns(2)
+    with c1:
+        stance_label = st.radio("Your position", ["FOR the motion", "AGAINST the motion"], horizontal=True)
+    with c2:
+        level = st.selectbox("Judging level", ["Beginner", "School level", "Advanced"])
+    stance = "FOR" if stance_label.startswith("FOR") else "AGAINST"
+    mode = st.radio("Practice format", ["Speech evaluation", "Impromptu challenge"], horizontal=True)
+
+    if mode == "Impromptu challenge":
+        if st.button("🎲 Generate a random motion"):
+            topics = [
+                "Public transport should be free for students",
+                "Homework should be limited on weekends",
+                "Space exploration deserves greater public investment",
+                "Technology makes people less independent",
+                "Community service should be part of school education",
+                "Books are more valuable than digital media"
+            ]
+            st.session_state.selected_topic = random.choice(topics)
+        if st.session_state.selected_topic:
+            st.info("Your challenge: " + st.session_state.selected_topic)
+            topic = st.session_state.selected_topic
+
+    st.markdown("### Deliver your argument")
+    input_mode = st.radio("Input method", ["Type argument", "Record audio"], horizontal=True)
+    typed_text, audio_file = "", None
+    if input_mode == "Type argument":
+        typed_text = st.text_area("Your opening argument", height=190, placeholder="State your claim, explain your reasoning, and support it with evidence...")
+        st.caption(f"{len(typed_text.split())} words")
+    else:
+        audio_file = st.audio_input("Record your argument")
+        if audio_file:
+            st.audio(audio_file)
+            st.caption("Audio is sent to Gemini for analysis when you submit. Check the model's audio support if this fails.")
+
+    uploaded_video = st.file_uploader(
+        "Optional: upload a practice video for replay (MP4/MOV)",
+        type=["mp4", "mov"],
+        help="Video is available for playback in this session; this app does not perform automated visual body-language analysis."
+    )
+    if uploaded_video:
+        st.video(uploaded_video)
+
+    if st.button("⚖️ Evaluate my argument", type="primary", use_container_width=True):
+        if not require_api_key():
+            pass
+        elif not topic.strip():
+            st.warning("Enter a debate motion first.")
+        elif input_mode == "Type argument" and not typed_text.strip():
+            st.warning("Write your argument before submitting.")
+        elif input_mode == "Record audio" and audio_file is None:
+            st.warning("Record an audio argument before submitting.")
+        else:
+            try:
+                with st.spinner("Your AI adjudicator is reviewing the argument..."):
+                    result = analyze_argument(
+                        api_key, st.session_state.model_name, topic, stance,
+                        level, typed_text, audio_file
+                    )
+                    st.session_state.latest_data = result
+                    st.session_state.latest_topic = topic
+                    st.session_state.latest_stance = stance
+                    st.session_state.latest_mode = mode
+                    st.session_state.chat_messages = []
+                    save_session(topic, stance, mode, result)
+                st.success("Evaluation complete. Your result has been saved.")
+            except Exception as exc:
+                st.error(f"Could not complete the evaluation: {exc}")
+                st.caption("Check your API key, model name, internet connection and Gemini API quota.")
+
+    if st.session_state.latest_data:
+        render_analysis(st.session_state.latest_data)
+        st.divider()
+        st.markdown("### ⚔️ Challenge the AI opponent")
+        st.caption("The AI argues the opposite side. This is a practice simulation, not a human judge.")
+        for msg in st.session_state.chat_messages:
+            with st.chat_message(msg["role"]):
+                st.write(msg["content"])
+        user_message = st.chat_input("Respond to the opponent...")
+        if user_message:
+            st.session_state.chat_messages.append({"role": "user", "content": user_message})
+            if require_api_key():
+                try:
+                    with st.spinner("The opponent is preparing a response..."):
+                        answer = chat_reply(
+                            api_key, st.session_state.model_name,
+                            st.session_state.latest_topic,
+                            st.session_state.latest_stance,
+                            level, st.session_state.chat_messages[:-1],
+                            user_message
+                        )
+                    st.session_state.chat_messages.append({"role": "assistant", "content": answer})
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Opponent response failed: {exc}")
+
+# ---------------------------- AI Research Lab ----------------------------
+
+elif page == "AI Research Lab":
+    render_hero("AI Research Lab", "Prepare both sides of a motion before you step into the arena.")
+    research_topic = st.text_input("Debate motion", value="Artificial intelligence should be regulated in education")
+    if st.button("🧠 Generate research brief", type="primary"):
+        if require_api_key():
+            try:
+                with st.spinner("Building your debate preparation brief..."):
+                    st.session_state.research_result = research_brief(
+                        api_key, st.session_state.model_name, research_topic
+                    )
+            except Exception as exc:
+                st.error(f"Research brief failed: {exc}")
+    if st.session_state.research_result:
+        st.markdown(st.session_state.research_result)
+        st.download_button(
+            "⬇️ Download research brief",
+            data=st.session_state.research_result,
+            file_name="The Orator_research_brief.md",
+            mime="text/markdown"
+        )
+        st.warning("AI-generated research suggestions are not verified citations. Independently check every statistic, quotation and factual claim before using it in a competition.")
+
+# ---------------------------- Performance Lab ----------------------------
+
+elif page == "Performance Lab":
+    render_hero("Performance Lab", "Understand your progress across practice sessions.")
+    history = load_sessions()
+    if history.empty:
+        st.info("Complete at least one evaluated debate to unlock your analytics.")
+    else:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Sessions", len(history))
+        c2.metric("Average score", f"{history['score'].mean():.1f}/10")
+        c3.metric("Highest score", f"{history['score'].max():.1f}/10")
+        plot_df = history.sort_values("id")
+        line = alt.Chart(plot_df).mark_line(point=True).encode(
+            x=alt.X("id:Q", title="Practice session"),
+            y=alt.Y("score:Q", title="Overall score", scale=alt.Scale(domain=[0, 10])),
+            tooltip=["created_at", "topic", "score"]
+        ).properties(height=280, title="Score progression")
+        st.altair_chart(line, use_container_width=True)
+        metric_names = ["logic", "clarity", "evidence", "persuasion", "delivery"]
+        available = [m for m in metric_names if history[m].notna().any()]
+        if available:
+            latest = history.head(1)[available].melt(var_name="Skill", value_name="Score")
+            bars = alt.Chart(latest).mark_bar(cornerRadiusEnd=5).encode(
+                x=alt.X("Score:Q", scale=alt.Scale(domain=[0, 10])),
+                y=alt.Y("Skill:N", sort="-x"),
+                tooltip=["Skill", "Score"]
+            ).properties(height=220, title="Latest skill breakdown")
+            st.altair_chart(bars, use_container_width=True)
+        st.markdown("### Compare two attempts")
+        ids = history["id"].tolist()
+        if len(ids) >= 2:
+            first_id = st.selectbox("Earlier attempt", ids, index=len(ids)-1, format_func=lambda x: f"Session #{x}")
+            second_id = st.selectbox("Later attempt", ids, index=0, format_func=lambda x: f"Session #{x}")
+            first = history[history.id == first_id].iloc[0]
+            second = history[history.id == second_id].iloc[0]
+            delta = float(second.score) - float(first.score)
+            st.metric("Score difference", f"{delta:+.1f} points")
+            compare = pd.DataFrame({
+                "Attempt": ["Earlier", "Later"],
+                "Score": [first.score, second.score]
+            })
+            st.bar_chart(compare.set_index("Attempt"))
+        else:
+            st.caption("Complete another attempt to compare two sessions.")
+        st.markdown("### Session data")
+        st.dataframe(history[["created_at", "topic", "stance", "mode", "score", "logic", "clarity", "evidence", "persuasion", "delivery"]],
+                     use_container_width=True, hide_index=True)
+        st.download_button(
+            "⬇️ Export practice history (CSV)",
+            data=history.to_csv(index=False).encode("utf-8"),
+            file_name="The Orator_history.csv",
+            mime="text/csv"
+        )
+
+# ---------------------------- Challenges ----------------------------
+
+elif page == "Challenges":
+    render_hero("Debate Challenges", "Build quick thinking, structure and confidence through short practice tasks.")
+    challenge_topics = [
+        "Should school uniforms be optional?",
+        "Should cities prioritize cycling over private cars?",
+        "Is reading fiction as valuable as reading non-fiction?",
+        "Should students help design school rules?",
+        "Does technology improve creativity?",
+        "Should public libraries receive more funding?"
+    ]
+    if "challenge_topic" not in st.session_state:
+        st.session_state.challenge_topic = random.choice(challenge_topics)
+    st.markdown("### ⚡ Impromptu challenge")
+    st.markdown(f"## {st.session_state.challenge_topic}")
+    st.caption("Suggested format: 1 minute to prepare, then deliver a 60–90 second argument.")
+    if st.button("Next random challenge"):
+        st.session_state.challenge_topic = random.choice(challenge_topics)
+        st.rerun()
+    st.markdown("### Practice checklist")
+    st.checkbox("I stated a clear position")
+    st.checkbox("I gave at least two reasons")
+    st.checkbox("I supported a claim with an example or evidence")
+    st.checkbox("I considered the opposing viewpoint")
+    st.checkbox("I finished with a memorable conclusion")
+    st.info("For a scored evaluation, copy the challenge motion into the Debate Arena and submit your speech.")
+
+# ---------------------------- Session Library ----------------------------
+
+elif page == "Session Library":
+    render_hero("Session Library", "Your saved practice history, stored locally on this device.")
+    history = load_sessions()
+    if history.empty:
+        st.info("No saved sessions yet. Your evaluated debates will appear here.")
+    else:
+        search = st.text_input("Search by topic")
+        view = history.copy()
+        if search:
+            view = view[view["topic"].str.contains(search, case=False, na=False)]
+        st.dataframe(
+            view[["id", "created_at", "topic", "stance", "mode", "score"]],
+            use_container_width=True, hide_index=True
+        )
+        chosen_id = st.selectbox("View a saved evaluation", view["id"].tolist()) if not view.empty else None
+        if chosen_id is not None:
+            row = view[view.id == chosen_id].iloc[0]
+            st.markdown(f"### {row['topic']}")
+            st.write(f"**Position:** {row['stance']} · **Score:** {row['score']}/10")
+            saved = json.loads(row["feedback_json"])
+            st.json(saved)
+        st.caption("The SQLite database is stored beside app.py. Back it up if you want to preserve your history.")
+
+# ---------------------------- Footer ----------------------------
+
+st.divider()
+st.caption(
+    "The Orator · An educational practice tool. AI scores and feedback are estimates, "
+    "not official debate adjudications or verified research."
+)
