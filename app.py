@@ -389,9 +389,11 @@ Use no fabricated statistics or sources. End with one focused question.
 """
     return generate_text(client, model, prompt).strip()
 
-def research_brief(api_key, model, topic):
+def research_brief(api_key, model, topic,response_lang="English"):
     client = get_client(api_key)
     prompt = f"""
+    Build a concise, balanced debate preparation brief on:"{topic}".
+    CRITICAL LANGUAGE RULE:Write the ENTIRE output(every heading, bullet point, and example) strictly in {response_lang}. Do NOT write in English unless {response_lang} is English.
 Prepare a debate research brief for this motion: {topic}
 Return clear sections:
 1. Neutral explanation of the motion
@@ -733,7 +735,7 @@ elif page == "AI Research Lab":
             try:
                 with st.spinner("Building your debate preparation brief..."):
                     st.session_state.research_result = research_brief(
-                        api_key, st.session_state.model_name, research_topic
+                        api_key, st.session_state.model_name, research_topic,response_lang
                     )
             except Exception as exc:
                 st.error(f"Research brief failed: {exc}")
