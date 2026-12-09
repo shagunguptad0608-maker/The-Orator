@@ -3,6 +3,9 @@ import time
 import re
 import json
 import sqlite3
+import hashlib
+import wave
+import numpy as np
 import random
 from datetime import datetime
 from pathlib import Path
@@ -54,11 +57,20 @@ def get_connection():
     conn.row_factory = sqlite3.Row
     return conn
 
+
 def initialize_database():
     with get_connection() as conn:
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                pin_hash TEXT NOT NULL,
+                created_at TEXT
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT DEFAULT 'guest',
                 created_at TEXT NOT NULL,
                 topic TEXT NOT NULL,
                 stance TEXT NOT NULL,
@@ -73,39 +85,81 @@ def initialize_database():
                 feedback_json TEXT
             )
         """)
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()]
+        if "username" not in cols:
+            conn.execute("ALTER TABLE sessions ADD COLUMN username TEXT DEFAULT 'guest'")
         conn.commit()
 
+
+def hash_pin(pin: str) -> str:
+    return hashlib.sha256(pin.strip().encode()).hexdigest()
+
+
+def register_user(username: str, pin: str):
+    uname = username.strip().lower()
+    if len(uname) < 3 or len(pin.strip()) < 4:
+        return False, "Username must be at least 3 characters and PIN at least 4 digits."
+    try:
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO users (username, pin_hash, created_at) VALUES (?, ?, ?)",
+                (uname, hash_pin(pin), datetime.now().isoformat(timespec="seconds")),
+            )
+            conn.commit()
+        return True, "Account created! You are now logged in."
+    except sqlite3.IntegrityError:
+        return False, "Username already taken! Choose a unique username or log in."
+
+
+def verify_user(username: str, pin: str) -> bool:
+    uname = username.strip().lower()
+    with get_connection() as conn:
+        row = conn.execute("SELECT pin_hash FROM users WHERE username = ?", (uname,)).fetchone()
+    return bool(row and row[0] == hash_pin(pin))
+
+
 def save_session(topic, stance, mode, data):
+    uname = st.session_state.get("current_user") or "guest"
     rubric = data.get("argument_scores", {})
     delivery = data.get("delivery_score", 0)
     with get_connection() as conn:
-        conn.execute("""
+        conn.execute(
+            """
             INSERT INTO sessions (
-                created_at, topic, stance, mode, score, logic, clarity,
+                username, created_at, topic, stance, mode, score, logic, clarity,
                 evidence, persuasion, delivery, transcript, feedback_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            datetime.now().isoformat(timespec="seconds"),
-            topic, stance, mode, float(data.get("overall_score", 0)),
-            float(rubric.get("Logic", 0)),
-            float(rubric.get("Clarity", 0)),
-            float(rubric.get("Evidence", 0)),
-            float(rubric.get("Persuasiveness", 0)),
-            float(delivery),
-            data.get("transcript", ""),
-            json.dumps(data, ensure_ascii=False),
-        ))
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                uname,
+                datetime.now().isoformat(timespec="seconds"),
+                topic,
+                stance,
+                mode,
+                float(data.get("overall_score", 0)),
+                float(rubric.get("Logic", 0)),
+                float(rubric.get("Clarity", 0)),
+                float(rubric.get("Evidence", 0)),
+                float(rubric.get("Persuasiveness", 0)),
+                float(delivery),
+                data.get("transcript", ""),
+                json.dumps(data, ensure_ascii=False),
+            ),
+        )
         conn.commit()
 
+
 def load_sessions(limit=200):
+    uname = st.session_state.get("current_user") or "guest"
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM sessions ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT * FROM sessions WHERE username = ? ORDER BY id DESC LIMIT ?",
+            (uname, limit),
         ).fetchall()
     return pd.DataFrame([dict(row) for row in rows])
 
-initialize_database()
 
+initialize_database()
 # ---------------------------- Session state ----------------------------
 
 defaults = {
@@ -123,50 +177,94 @@ for key, value in defaults.items():
     if key not in st.session_state:
         st.session_state[key] = value
 
+def analyze_wav_audio(audio_bytes):
+    import io
+    with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+        frames = wf.readframes(wf.getnframes())
+        rate = wf.getframerate()
+        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+        if wf.getnchannels() == 2:
+            samples = samples[::2]
+        duration = round(len(samples) / float(rate), 1)
+        rms_energy = round(float(np.sqrt(np.mean(np.square(samples)))) / 100.0, 1)
+        peak_proj = round(float(np.max(np.abs(samples))) / 100.0, 1)
+        # Downsample to 120 points for a clean waveform chart
+        step = max(1, len(samples) // 120)
+        wave_points = (samples[::step][:120] / 1000.0).tolist()
+        return duration, rms_energy, peak_proj, wave_points
 # ---------------------------- Styling ----------------------------
-
 def apply_theme(theme):
     if theme == "Dark":
-        bg, panel, text, muted, border, accent = (
-            "#0B1220", "#121D30", "#F1F5F9", "#A8B5C8", "#26354B", "#76A9FA"
-        )
+        bg = "#0B1120"
+        panel = "#111827"
+        text = "#F1F5F9"
+        muted = "#94A3B8"
+        border = "#1E293B"
+        alert_bg = "#172554"
+        alert_border = "#1D4ED8"
+        btn_bg = "#1E293B"
     else:
-        bg, panel, text, muted, border, accent = (
-            "#F4F7FB", "#FFFFFF", "#172033", "#64748B", "#DCE4EF", "#315EAA"
-        )
+        bg = "#F8FAFC"
+        panel = "#FFFFFF"
+        text = "#0F172A"
+        muted = "#475569"
+        border = "#CBD5E1"
+        alert_bg = "#EFF6FF"
+        alert_border = "#93C5FD"
+        btn_bg = "#FFFFFF"
+
     st.markdown(f"""
-    <style>
-    header[data-testid="stHeader"] {{ background: transparent !important; }}
-header[data-testid="stHeader"] * {{ color: {text} !important; fill: {text} !important; }}
+        <style>
+        .stApp {{ background-color: {bg}; color: {text}; }}
+        header[data-testid="stHeader"] {{ background: transparent !important; }}
+        header[data-testid="stHeader"] * {{ color: {text} !important; fill: {text} !important; }}
+        section[data-testid="stSidebar"] {{ background-color: {panel} !important; border-right: 1px solid {border}; }}
         section[data-testid="stSidebar"] * {{ color: {text} !important; }}
-[data-testid="stMetricValue"], [data-testid="stMetricLabel"], [data-testid="stMetricDelta"] {{ color: {text} !important; }}
-.stApp h1, .stApp h2, .stApp h3, .stApp p, .stApp label, .stApp span {{ color: {text} !important; }}
-input, textarea, div[data-baseweb="select"] > div {{ background-color: {panel} !important; color: {text} !important; border: 1px solid {border} !important; }}
-        div[data-baseweb="select"] span, div[data-baseweb="select"] svg {{ color: {text} !important; fill: {text} !important; }}
-    .stApp {{ background: {bg}; color: {text}; }}
-    [data-testid="stSidebar"] {{ background: {panel}; border-right: 1px solid {border}; }}
-    [data-testid="stMetric"] {{
-        background: {panel}; border: 1px solid {border};
-        padding: 15px 16px; border-radius: 14px;
-    }}
-    [data-testid="stMetricLabel"] p {{ color: {muted} !important; }}
-    .hero {{
-        background: linear-gradient(120deg, {panel}, {bg});
-        border: 1px solid {border}; border-radius: 20px;
-        padding: 28px 30px; margin-bottom: 18px;
-    }}
-    .hero h1 {{ color: {text}; margin: 0; font-size: 2.1rem; }}
-    .hero p {{ color: {muted}; margin: 8px 0 0 0; }}
-    .section-note {{ color: {muted}; font-size: .92rem; }}
-    .small-card {{
-        background: {panel}; border: 1px solid {border};
-        border-radius: 15px; padding: 16px; min-height: 112px;
-    }}
-    .small-card .kicker {{ color: {muted}; font-size: .8rem; }}
-    .small-card .value {{ color: {text}; font-size: 1.45rem; font-weight: 700; }}
-    div.stButton > button {{ border-radius: 10px; min-height: 2.6rem; }}
-    </style>
+
+        /* Headings, Paragraphs & Labels */
+        .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp label, .stApp li {{
+            color: {text} !important;
+        }}
+        .stApp small, .stCaption, [data-testid="stCaptionContainer"] * {{
+            color: {muted} !important;
+        }}
+
+        /* Metric Cards */
+        [data-testid="stMetricValue"], [data-testid="stMetricLabel"], [data-testid="stMetricDelta"] {{
+            color: {text} !important;
+        }}
+
+        /* Alert / Info / Tip Boxes (Fixes white-on-white banner) */
+        div[data-testid="stAlert"], div[role="alert"] {{
+            background-color: {alert_bg} !important;
+            border: 1px solid {alert_border} !important;
+            color: {text} !important;
+            border-radius: 10px;
+        }}
+        div[data-testid="stAlert"] *, div[role="alert"] * {{
+            color: {text} !important;
+        }}
+
+        /* Inputs, Textareas & Dropdowns */
+        input, textarea, div[data-baseweb="select"] > div {{
+            background-color: {panel} !important;
+            color: {text} !important;
+            border: 1px solid {border} !important;
+        }}
+        div[data-baseweb="select"] span, div[data-baseweb="select"] svg {{
+            color: {text} !important;
+            fill: {text} !important;
+        }}
+
+        /* Secondary Buttons */
+        .stButton > button {{
+            background-color: {btn_bg} !important;
+            color: {text} !important;
+            border: 1px solid {border} !important;
+        }}
+        </style>
     """, unsafe_allow_html=True)
+
 
 # ---------------------------- AI helpers ----------------------------
 
@@ -299,6 +397,37 @@ with st.sidebar:
         index=0 if st.session_state.theme == "Dark" else 1
     )
     apply_theme(st.session_state.theme)
+
+    if "current_user" not in st.session_state:
+        st.session_state.current_user = None
+
+    if st.session_state.current_user is None:
+        st.subheader("🔐 Student Account")
+        auth_mode = st.radio("Mode", ["Login", "Create Unique Account"], horizontal=True)
+        in_user = st.text_input("Unique Username", placeholder="e.g., shivansh_12a")
+        in_pin = st.text_input("4-Digit PIN", type="password", max_chars=8)
+
+        if st.button("Continue", use_container_width=True):
+            if auth_mode == "Create Unique Account":
+                ok, msg = register_user(in_user, in_pin)
+                if ok:
+                    st.session_state.current_user = in_user.strip().lower()
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+            else:
+                if verify_user(in_user, in_pin):
+                    st.session_state.current_user = in_user.strip().lower()
+                    st.rerun()
+                else:
+                    st.error("Invalid username or PIN.")
+        st.stop()
+    else:
+        st.success(f"👤 Logged in as **{st.session_state.current_user}**")
+        if st.button("🚪 Logout", use_container_width=True):
+            st.session_state.current_user = None
+            st.rerun()
 
     st.divider()
     page = st.radio(
@@ -618,6 +747,46 @@ elif page == "Performance Lab":
                 tooltip=["Skill", "Score"]
             ).properties(height=220, title="Latest skill breakdown")
             st.altair_chart(bars, use_container_width=True)
+
+        st.subheader("🎙️ Take 1 vs. Take 2 — Vocal Energy & Waveform Comparison")
+    c_t1, c_t2 = st.columns(2)
+    with c_t1:
+        take1_audio = st.audio_input("Record Take 1 (Initial Attempt)", key="take1")
+    with c_t2:
+        take2_audio = st.audio_input("Record Take 2 (After AI Coaching)", key="take2")
+    
+    if take1_audio and take2_audio:
+        d1, e1, p1, w1 = analyze_wav_audio(take1_audio.getvalue())
+        d2, e2, p2, w2 = analyze_wav_audio(take2_audio.getvalue())
+    
+        min_len = min(len(w1), len(w2))
+        df_wave = pd.DataFrame({
+            "Time Step": list(range(min_len)) * 2,
+            "Amplitude": w1[:min_len] + w2[:min_len],
+            "Take": ["Take 1 (Cyan)"] * min_len + ["Take 2 (Orange)"] * min_len
+        })
+    
+        wave_chart = alt.Chart(df_wave).mark_line(strokeWidth=1.8).encode(
+            x=alt.X("Time Step:Q", axis=None),
+            y=alt.Y("Amplitude:Q", axis=None),
+            color=alt.Color("Take:N", scale=alt.Scale(
+                domain=["Take 1 (Cyan)", "Take 2 (Orange)"],
+                range=["#00E5FF", "#FF7A00"]
+            ))
+        ).properties(height=220).configure_view(strokeWidth=0, fill="#050811")
+    
+        st.altair_chart(wave_chart, use_container_width=True)
+    
+        st.markdown("### Take 1 vs. Take 2 Performance Comparison")
+        comp_df = pd.DataFrame({
+            "Metric": ["Duration", "Average Vocal Energy", "Peak Projection"],
+            "Take 1 (Cyan)": [f"{d1}s", e1, p1],
+            "Take 2 (Orange)": [f"{d2}s", e2, p2]
+        })
+        st.table(comp_df)
+    
+        verdict = "Take 2 (Stronger Vocal Energy & Projection)" if (e2 + p2) >= (e1 + p1) else "Take 1 (Higher Initial Vocal Energy)"
+        st.success(f"🏅 **Verdict:** {verdict}")
         st.markdown("### Compare two attempts")
         ids = history["id"].tolist()
         if len(ids) >= 2:
