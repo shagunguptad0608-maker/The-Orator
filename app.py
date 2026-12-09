@@ -192,7 +192,26 @@ def analyze_wav_audio(audio_bytes):
         step = max(1, len(samples) // 120)
         wave_points = (samples[::step][:120] / 1000.0).tolist()
         return duration, rms_energy, peak_proj, wave_points
+    
 # ---------------------------- Styling ----------------------------
+def create_brief_pdf(topic_text, brief_text):
+    from fpdf import FPDF
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 10, "The Orator - AI Research Brief", ln=True)
+    pdf.set_font("Helvetica", "I", 11)
+    safe_topic = topic_text.encode("latin-1", "replace").decode("latin-1")
+    pdf.multi_cell(0, 8, f"Motion: {safe_topic}")
+    pdf.ln(4)
+    pdf.set_font("Helvetica", "", 11)
+    # Strip markdown symbols and unsupported unicode characters safely
+    clean_body = brief_text.replace("**", "").replace("###", "").replace("##", "")
+    clean_body = clean_body.encode("latin-1", "replace").decode("latin-1")
+    pdf.multi_cell(0, 7, clean_body)
+    return bytes(pdf.output())
+
 def apply_theme(theme):
     if theme == "Dark":
         bg = "#0B1120"
@@ -710,12 +729,14 @@ elif page == "AI Research Lab":
                 st.error(f"Research brief failed: {exc}")
     if st.session_state.research_result:
         st.markdown(st.session_state.research_result)
+        pdf_bytes = create_brief_pdf(research_topic,st.session_state.research_result)
         st.download_button(
-            "⬇️ Download research brief",
-            data=st.session_state.research_result,
-            file_name="The Orator_research_brief.md",
-            mime="text/markdown"
+            label="📄 Download Research Brief (.pdf)",
+            data=pdf_bytes,
+            file_name="The_Orator_Research_Brief.pdf",
+            mime="application/pdf"
         )
+        
         st.warning("AI-generated research suggestions are not verified citations. Independently check every statistic, quotation and factual claim before using it in a competition.")
 
 # ---------------------------- Performance Lab ----------------------------
