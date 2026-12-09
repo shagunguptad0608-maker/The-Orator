@@ -433,7 +433,7 @@ with st.sidebar:
     if st.session_state.current_user is None:
         st.subheader("🔐 Student Account")
         auth_mode = st.radio("Mode", ["Login", "Create Unique Account"], horizontal=True)
-        in_user = st.text_input("Unique Username", placeholder="e.g., shivansh_12a")
+        in_user = st.text_input("Unique Username", placeholder="e.g., student_01")
         in_pin = st.text_input("4-Digit PIN", type="password", max_chars=8)
 
         if st.button("Continue", use_container_width=True):
