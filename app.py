@@ -429,36 +429,6 @@ with st.sidebar:
     )
     response_lang = st.text_input("Type Any Language", value="Urdu").strip() if lang_choice == "Custom..." else lang_choice
 
-    if "current_user" not in st.session_state:
-        st.session_state.current_user = None
-
-    if st.session_state.current_user is None:
-        st.subheader("🔐 Student Account")
-        auth_mode = st.radio("Mode", ["Login", "Create Unique Account"], horizontal=True)
-        in_user = st.text_input("Unique Username", placeholder="e.g., student_01")
-        in_pin = st.text_input("4-Digit PIN", type="password", max_chars=8)
-
-        if st.button("Continue", use_container_width=True):
-            if auth_mode == "Create Unique Account":
-                ok, msg = register_user(in_user, in_pin)
-                if ok:
-                    st.session_state.current_user = in_user.strip().lower()
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
-            else:
-                if verify_user(in_user, in_pin):
-                    st.session_state.current_user = in_user.strip().lower()
-                    st.rerun()
-                else:
-                    st.error("Invalid username or PIN.")
-        st.stop()
-    else:
-        st.success(f"👤 Logged in as **{st.session_state.current_user}**")
-        if st.button("🚪 Logout", use_container_width=True):
-            st.session_state.current_user = None
-            st.rerun()
 
     st.divider()
     page = st.radio(
@@ -579,7 +549,39 @@ def render_analysis(data):
     )
 
 # ---------------------------- Overview ----------------------------
+if "current_user" not in st.session_state:
+    st.session_state.current_user = None
 
+if st.session_state.current_user is None:
+    st.markdown("## 🎙️ The Orator — Student Login")
+    st.caption("Sign in or create a unique student account to access your private debate workspace.")
+    auth_mode = st.radio("Mode", ["Login", "Create Unique Account"], horizontal=True)
+    in_user = st.text_input("Unique Username", placeholder="e.g., student_01")
+    in_pin = st.text_input("4-Digit PIN", type="password", max_chars=8)
+
+    if st.button("Continue", type="primary", use_container_width=True):
+        if auth_mode == "Create Unique Account":
+            ok, msg = register_user(in_user, in_pin)
+            if ok:
+                st.session_state.current_user = in_user.strip().lower()
+                st.success(msg)
+                st.rerun()
+            else:
+                st.error(msg)
+        else:
+            if verify_user(in_user, in_pin):
+                st.session_state.current_user = in_user.strip().lower()
+                st.rerun()
+            else:
+                st.error("Invalid username or PIN.")
+    st.stop()
+else:
+    with st.sidebar:
+        st.divider()
+        st.success(f"👤 Logged in as **{st.session_state.current_user}**")
+        if st.button("🚪 Logout", use_container_width=True):
+            st.session_state.current_user = None
+            st.rerun()
 if page == "Overview":
     render_hero("Think. Speak. Convince.", "A personal AI-powered studio to sharpen your arguments and become a more confident speaker.")
     history = load_sessions()
