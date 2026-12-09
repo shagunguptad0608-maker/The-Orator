@@ -20,7 +20,7 @@ APP_DIR = Path(__file__).parent
 DB_PATH = APP_DIR / "The Orator.db"
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 def safe_generate(client, contents, config=None):
-    models_to_try = [DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+    models_to_try = [DEFAULT_MODEL, "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
     last_error = None
     for attempt in range(3):
         for model_name in models_to_try:
