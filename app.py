@@ -347,6 +347,7 @@ Rules:
 - If audio is supplied, describe only observable audio qualities and label uncertain judgments.
 - Be encouraging but candid. Avoid generic praise.
 - Distinguish factual accuracy from persuasive delivery.
+- IMPORTANT: Write all feedback, explanations, fallacy descriptions, rebuttals, and coaching tips strictly in {response_lang} (keep all JSON keys in English).
 """
     contents = [rubric_prompt]
     if audio_file is not None:
@@ -375,6 +376,7 @@ def chat_reply(api_key, model, topic, stance, level, messages, user_text):
     )
     prompt = f"""
 Act as a respectful but challenging debate opponent.
+Respond strictly in {response_lang}.
 Motion: {topic}
 Your side: {opposite}
 Student's side: {stance}
@@ -416,6 +418,14 @@ with st.sidebar:
         index=0 if st.session_state.theme == "Dark" else 1
     )
     apply_theme(st.session_state.theme)
+
+    st.divider()
+    lang_choice = st.selectbox(
+        "🌐 AI Output Language",
+        ["English", "Hindi", "Hinglish", "Bengali", "Tamil", "Telugu", "Marathi", "Gujarati", "Punjabi", "French", "Spanish", "Custom..."],
+        index=0,
+    )
+    response_lang = st.text_input("Type Any Language", value="Urdu").strip() if lang_choice == "Custom..." else lang_choice
 
     if "current_user" not in st.session_state:
         st.session_state.current_user = None
