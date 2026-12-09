@@ -2,3 +2,4 @@ streamlit
 google-genai
 pandas
 altair
+fpdf2
