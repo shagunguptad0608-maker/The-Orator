@@ -194,21 +194,32 @@ def analyze_wav_audio(audio_bytes):
         return duration, rms_energy, peak_proj, wave_points
     
 # ---------------------------- Styling ----------------------------
-def create_brief_pdf(topic_text, brief_text):
+def make_brief_pdf(topic_text, brief_text):  # <-- Replace make_brief_pdf with the exact name from Ctrl+F
     from fpdf import FPDF
+    import os
+
     pdf = FPDF()
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, "The Orator - AI Research Brief", ln=True)
-    pdf.set_font("Helvetica", "I", 11)
-    safe_topic = topic_text.encode("latin-1", "replace").decode("latin-1")
-    pdf.multi_cell(0, 8, f"Motion: {safe_topic}")
+
+    font_path = "FreeSans.ttf" if os.path.exists("FreeSans.ttf") else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    bold_path = "FreeSansBold.ttf" if os.path.exists("FreeSansBold.ttf") else "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+    if os.path.exists(font_path):
+        pdf.add_font("UniFont", "", font_path)
+        pdf.add_font("UniFont", "B", bold_path if os.path.exists(bold_path) else font_path)
+        font_name = "UniFont"
+    else:
+        font_name = "Helvetica"
+
+    pdf.set_font(font_name, "B", 16)
+    pdf.cell(0, 10, "The Orator - AI Research Brief", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font(font_name, "", 11)
+    pdf.multi_cell(0, 8, f"Motion: {topic_text}")
     pdf.ln(4)
-    pdf.set_font("Helvetica", "", 11)
-    # Strip markdown symbols and unsupported unicode characters safely
+
     clean_body = brief_text.replace("**", "").replace("###", "").replace("##", "")
-    clean_body = clean_body.encode("latin-1", "replace").decode("latin-1")
     pdf.multi_cell(0, 7, clean_body)
     return bytes(pdf.output())
 
@@ -823,13 +834,20 @@ elif page == "Performance Lab":
         verdict = "Take 2 (Stronger Vocal Energy & Projection)" if (e2 + p2) >= (e1 + p1) else "Take 1 (Higher Initial Vocal Energy)"
         st.success(f"🏅 **Verdict:** {verdict}")
         st.markdown("### Compare two attempts")
-        ids = history["id"].tolist()
+        if not history.empty:
+            if "id" not in history.columns:
+                history = history.reset_index(drop=True)
+                history["id"] = history.index + 1
+            ids = history["id"].tolist()
+        else:
+            ids = []
+
         if len(ids) >= 2:
-            first_id = st.selectbox("Earlier attempt", ids, index=len(ids)-1, format_func=lambda x: f"Session #{x}")
-            second_id = st.selectbox("Later attempt", ids, index=0, format_func=lambda x: f"Session #{x}")
-            first = history[history.id == first_id].iloc[0]
-            second = history[history.id == second_id].iloc[0]
-            delta = float(second.score) - float(first.score)
+            first_id = st.selectbox("Earlier attempt", ids, index=max(0, len(ids)-2), format_func=lambda x: f"Session #{x}")
+            second_id = st.selectbox("Later attempt", ids, index=len(ids)-1, format_func=lambda x: f"Session #{x}")
+            first = history[history["id"] == first_id].iloc[0]
+            second = history[history["id"] == second_id].iloc[0]
+            delta=float(second.score)-float(first.score)
             st.metric("Score difference", f"{delta:+.1f} points")
             compare = pd.DataFrame({
                 "Attempt": ["Earlier", "Later"],
