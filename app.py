@@ -194,7 +194,7 @@ def analyze_wav_audio(audio_bytes):
         return duration, rms_energy, peak_proj, wave_points
     
 # ---------------------------- Styling ----------------------------
-def make_brief_pdf(topic_text, brief_text):  # <-- Replace make_brief_pdf with the exact name from Ctrl+F
+def create_brief_pdf(topic_text, brief_text):  # <-- Replace make_brief_pdf with the exact name from Ctrl+F
     from fpdf import FPDF
     import os
 
@@ -420,15 +420,90 @@ IMPORTANT: Do not invent citations, publications, statistics or named studies.
 Clearly label factual claims that require independent verification.
 """
     return generate_text(client, model, prompt)
+# ---------------------------- UI Translation Helper ----------------------------
 
+UI_LABELS = [
+    "AI Debate & Public Speaking Studio", "Appearance", "Dark", "Light",
+    "WORKSPACE", "Overview", "Debate Arena", "AI Research Lab",
+    "Performance Lab", "Challenges", "Session Library",
+    "Gemini API key", "Gemini model", "Practice • Reason • Persuade",
+    "Think. Speak. Convince.",
+    "A personal AI-powered studio to sharpen your arguments and become a more confident speaker.",
+    "Practice sessions", "Average score", "Personal best", "Training status",
+    "Getting started", "Building momentum", "Your workspace",
+    "Record or type an argument and receive structured AI feedback.",
+    "Explore both sides of a motion and prepare rebuttals.",
+    "Compare attempts and discover your strongest skills.",
+    "Practise with random topics and timed rounds.",
+    "Recent practice",
+    "Your practice history will appear here after your first evaluated debate.",
+    "The Debate Arena", "Make your case. Face an opponent. Learn from every round.",
+    "Debate motion", "Your position", "Judging level", "Practice format",
+    "Deliver your argument", "Input method", "Type argument", "Record audio",
+    "Your opening argument", "Evaluate my argument",
+    "Your evaluation", "Overall score", "Words", "Estimated pace", "Filler words",
+    "What worked", "What to improve", "Delivery feedback",
+    "Logical fallacy check", "Stronger version of your argument",
+    "Opponent's rebuttal", "Cross-examination question", "Next practice task",
+    "View transcript and argument map",
+    "Download evaluation report (JSON)", "Download transcript (TXT)",
+    "Download evaluation report (JSON)", "Download transcript (TXT)",
+    "Enter your own motion", "Generate a random motion",
+    "Evaluation complete. Your result has been saved.",
+    "Explore any motion from both sides before you step on stage.",
+    "Enter a debate topic or motion", "Generate research brief",
+    "Download research brief (PDF)", "Track your growth across sessions.",
+    "Compare two attempts", "Earlier attempt", "Later attempt",
+    "Score difference", "Download history (CSV)",
+    "Sharpen your instincts under pressure.", "Start timed challenge",
+    "Browse and review all saved practice rounds.",
+    "The Orator — Student Login",
+    "Sign in or create a unique student account to access your private debate workspace.",
+    "Mode", "Login", "Create Unique Account",
+    "Unique Username", "4-Digit PIN", "Continue",
+    "Logged in as", "Logout"
+]
+]
+
+@st.cache_data(show_spinner=False)
+def get_ui_translations(target_lang, _api_key, model_name):
+    if target_lang == "English" or not _api_key:
+        return {}
+    try:
+        client = get_client(_api_key)
+        prompt = (
+            f"Translate the following JSON list of UI strings into {target_lang}. "
+            f"Return ONLY a valid JSON object mapping each exact English string to its {target_lang} translation.\n\n"
+            f"{json.dumps(UI_LABELS)}"
+        )
+        raw = generate_text(client, model_name, prompt, json_mode=True)
+        return extract_json(raw)
+    except Exception:
+        return {}
+
+def tr(text):
+    lang = st.session_state.get("response_lang", "English")
+    if lang == "English":
+        return text
+    translations = get_ui_translations(
+        lang,
+        st.session_state.get("api_key_val", ""),
+        st.session_state.get("model_name", DEFAULT_MODEL),
+    )
+    return translations.get(text, text)
+    _orig_button = st.button
+def _tr_button(label, *args, **kwargs):
+    return _orig_button(tr(label), *args, **kwargs)
+st.button = _tr_button
 # ---------------------------- Sidebar ----------------------------
 
 with st.sidebar:
     st.markdown("## 🎙️ The Orator 🎙️")
-    st.caption("AI Debate & Public Speaking Studio")
+    st.caption(tr("AI Debate & Public Speaking Studio"))
     st.session_state.theme = st.selectbox(
-        "Appearance", ["Dark", "Light"],
-        index=0 if st.session_state.theme == "Dark" else 1
+        tr("Appearance"), ["Dark", "Light"],
+        index=0 if st.session_state.theme == "Dark" else 1,
+        format_func=tr
     )
     apply_theme(st.session_state.theme)
 
@@ -439,33 +514,34 @@ with st.sidebar:
         index=0,
     )
     response_lang = st.text_input("Type Any Language", value="Urdu").strip() if lang_choice == "Custom..." else lang_choice
-
+    st.session_state.response_lang = response_lang
 
     st.divider()
     page = st.radio(
-        "WORKSPACE",
+        tr("WORKSPACE"),
         ["Overview", "Debate Arena", "AI Research Lab", "Performance Lab", "Challenges", "Session Library"],
+        format_func=tr,
         label_visibility="visible"
     )
     st.divider()
     api_key = st.text_input(
-        "Gemini API key",
+        tr("Gemini API key"),
         type="password",
         value=os.getenv("GEMINI_API_KEY", ""),
         help="Used only for AI requests. You can set GEMINI_API_KEY as an environment variable."
     )
+    st.session_state.api_key_val = api_key
     model_name = st.text_input(
-        "Gemini model",
+        tr("Gemini model"),
         value=st.session_state.model_name,
         help="Default: gemini-3.5-flash-lite. Change this if your account uses another supported model."
     )
     st.session_state.model_name = model_name.strip() or DEFAULT_MODEL
     st.caption("Your API key is not saved in the SQLite session database.")
     st.divider()
-    st.caption("Practice • Reason • Persuade")
+    st.caption(tr("Practice • Reason • Persuade"))
 
 apply_theme(st.session_state.theme)
-
 # ---------------------------- Shared helpers ----------------------------
 
 def require_api_key():
@@ -482,13 +558,12 @@ def render_hero(title, subtitle, eyebrow="The Orator"):
     )
 
 def render_analysis(data):
-    st.subheader("Your evaluation")
+    st.subheader(tr("Your evaluation"))
     a, b, c, d = st.columns(4)
-    a.metric("Overall score", f"{float(data.get('overall_score', 0)):.1f}/10")
-    b.metric("Words", data.get("word_count", 0))
-    c.metric("Estimated pace", f"{data.get('wpm', 0)} WPM")
-    d.metric("Filler words", data.get("filler_count", 0))
-
+    a.metric(tr("Overall score"), f"{float(data.get('overall_score', 0)):.1f}/10")
+    b.metric(tr("Words"), data.get("word_count", 0))
+    c.metric(tr("Estimated pace"), f"{data.get('wpm', 0)} WPM")
+    d.metric(tr("Filler words"), data.get("filler_count", 0))
     rubric = data.get("argument_scores", {})
     if rubric:
         rubric_df = pd.DataFrame(
@@ -505,30 +580,30 @@ def render_analysis(data):
 
     left, right = st.columns(2)
     with left:
-        st.markdown("#### What worked")
+        st.markdown(f"#### {tr('What worked')}")
         for item in data.get("strengths", []):
             st.success(item)
     with right:
-        st.markdown("#### What to improve")
+        st.markdown(f"#### {tr('What to improve')}")
         for item in data.get("weaknesses", []):
             st.warning(item)
 
-    st.markdown("#### Delivery feedback")
+    st.markdown(f"#### {tr('Delivery feedback')}")
     st.write(data.get("tone_feedback", "No delivery feedback returned."))
     for item in data.get("delivery_observations", []):
         st.write("• " + str(item))
 
-    st.markdown("#### Logical fallacy check")
+    st.markdown(f"#### {tr('Logical fallacy check')}")
     st.write(f"**{data.get('fallacy_name', 'Not specified')}**")
     st.write(data.get("fallacy_explanation", ""))
     st.info(data.get("fallacy_fix", ""))
-    st.markdown("#### Stronger version of your argument")
+    st.markdown(f"#### {tr('Stronger version of your argument')}")
     st.write(data.get("stronger_rewrite", ""))
-    st.markdown("#### Opponent's rebuttal")
+    st.markdown(f"#### {tr("Opponent's rebuttal")}")
     st.write(data.get("rebuttal", ""))
-    st.markdown("#### Cross-examination question")
+    st.markdown(f"#### {tr('Cross-examination question')}")
     st.write(data.get("cross_question", ""))
-    st.markdown("#### Next practice task")
+    st.markdown(f"#### {tr('Next practice task')}")
     st.write(data.get("actionable_tip", ""))
 
     with st.expander("View transcript and argument map"):
@@ -594,17 +669,20 @@ else:
             st.session_state.current_user = None
             st.rerun()
 if page == "Overview":
-    render_hero("Think. Speak. Convince.", "A personal AI-powered studio to sharpen your arguments and become a more confident speaker.")
+    render_hero(
+        tr("Think. Speak. Convince."),
+        tr("A personal AI-powered studio to sharpen your arguments and become a more confident speaker.")
+    )
     history = load_sessions()
     total = len(history)
     avg = float(history["score"].mean()) if total else 0
     best = float(history["score"].max()) if total else 0
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Practice sessions", total)
-    c2.metric("Average score", f"{avg:.1f}/10" if total else "—")
-    c3.metric("Personal best", f"{best:.1f}/10" if total else "—")
-    c4.metric("Training status", "Getting started" if total < 3 else "Building momentum")
-    st.markdown("### Your workspace")
+    c1.metric(tr("Practice sessions"), total)
+    c2.metric(tr("Average score"), f"{avg:.1f}/10" if total else "—")
+    c3.metric(tr("Personal best"), f"{best:.1f}/10" if total else "—")
+    c4.metric(tr("Training status"), tr("Getting started") if total < 3 else tr("Building momentum"))
+    st.markdown(f"### {tr('Your workspace')}")
     tiles = [
         ("🎤", "Debate Arena", "Record or type an argument and receive structured AI feedback."),
         ("🧠", "AI Research Lab", "Explore both sides of a motion and prepare rebuttals."),
@@ -615,23 +693,23 @@ if page == "Overview":
     for i, (emoji, title, desc) in enumerate(tiles):
         with cols[i % 2]:
             st.markdown(
-                f'<div class="small-card"><div class="kicker">{emoji} WORKSPACE</div>'
-                f'<div class="value">{title}</div><p>{desc}</p></div>',
+                f'<div class="small-card"><div class="kicker">{emoji} {tr("WORKSPACE")}</div>'
+                f'<div class="value">{tr(title)}</div><p>{tr(desc)}</p></div>',
                 unsafe_allow_html=True
             )
             st.write("")
     if total:
-        st.markdown("### Recent practice")
+        st.markdown(f"### {tr('Recent practice')}")
         st.dataframe(history[["created_at", "topic", "stance", "score", "mode"]].head(5),
                      use_container_width=True, hide_index=True)
     else:
-        st.info("Your practice history will appear here after your first evaluated debate.")
+        st.info(tr("Your practice history will appear here after your first evaluated debate."))
     st.caption("Scores are coaching estimates generated by AI, not official competition results.")
 
 # ---------------------------- Debate Arena ----------------------------
 
 elif page == "Debate Arena":
-    render_hero("The Debate Arena", "Make your case. Face an opponent. Learn from every round.")
+    render_hero(tr("The Debate Arena"), tr("Make your case. Face an opponent. Learn from every round."))
     topic_presets = [
         "Social media should be restricted for students under 16",
         "Artificial intelligence will create more jobs than it replaces",
@@ -640,18 +718,18 @@ elif page == "Debate Arena":
         "Students should be allowed to use AI tools for schoolwork",
         "Custom topic"
     ]
-    selected = st.selectbox("Debate motion", topic_presets)
-    topic = st.text_input("Enter your own motion", value="Electric vehicles should be encouraged over petrol vehicles") if selected == "Custom topic" else selected
+    selected = st.selectbox(tr("Debate motion"), topic_presets)
+    topic = st.text_input(tr("Enter your own motion"), value="Electric vehicles should be encouraged over petrol vehicles") if selected == "Custom topic" else selected
     c1, c2 = st.columns(2)
     with c1:
-        stance_label = st.radio("Your position", ["FOR the motion", "AGAINST the motion"], horizontal=True)
+        stance_label = st.radio(tr("Your position"), ["FOR the motion", "AGAINST the motion"], horizontal=True)
     with c2:
-        level = st.selectbox("Judging level", ["Beginner", "School level", "Advanced"])
+        level = st.selectbox(tr("Judging level"), ["Beginner", "School level", "Advanced"])
     stance = "FOR" if stance_label.startswith("FOR") else "AGAINST"
-    mode = st.radio("Practice format", ["Speech evaluation", "Impromptu challenge"], horizontal=True)
+    mode = st.radio(tr("Practice format"), ["Speech evaluation", "Impromptu challenge"], horizontal=True)
 
     if mode == "Impromptu challenge":
-        if st.button("🎲 Generate a random motion"):
+        if st.button(f"🎲 {tr('Generate a random motion')}"):
             topics = [
                 "Public transport should be free for students",
                 "Homework should be limited on weekends",
@@ -665,14 +743,14 @@ elif page == "Debate Arena":
             st.info("Your challenge: " + st.session_state.selected_topic)
             topic = st.session_state.selected_topic
 
-    st.markdown("### Deliver your argument")
-    input_mode = st.radio("Input method", ["Type argument", "Record audio"], horizontal=True)
+    st.markdown(f"### {tr('Deliver your argument')}")
+    input_mode = st.radio(tr("Input method"), ["Type argument", "Record audio"], format_func=tr, horizontal=True)
     typed_text, audio_file = "", None
     if input_mode == "Type argument":
-        typed_text = st.text_area("Your opening argument", height=190, placeholder="State your claim, explain your reasoning, and support it with evidence...")
+        typed_text = st.text_area(tr("Your opening argument"), height=190, placeholder="State your claim, explain your reasoning, and support it with evidence...")
         st.caption(f"{len(typed_text.split())} words")
     else:
-        audio_file = st.audio_input("Record your argument")
+        audio_file = st.audio_input(tr("Record audio"))
         if audio_file:
             st.audio(audio_file)
             st.caption("Audio is sent to Gemini for analysis when you submit. Check the model's audio support if this fails.")
@@ -685,7 +763,7 @@ elif page == "Debate Arena":
     if uploaded_video:
         st.video(uploaded_video)
 
-    if st.button("⚖️ Evaluate my argument", type="primary", use_container_width=True):
+    if st.button(f"⚖️ {tr('Evaluate my argument')}", type="primary", use_container_width=True):
         if not require_api_key():
             pass
         elif not topic.strip():
@@ -741,9 +819,9 @@ elif page == "Debate Arena":
 # ---------------------------- AI Research Lab ----------------------------
 
 elif page == "AI Research Lab":
-    render_hero("AI Research Lab", "Prepare both sides of a motion before you step into the arena.")
-    research_topic = st.text_input("Debate motion", value="Artificial intelligence should be regulated in education")
-    if st.button("🧠 Generate research brief", type="primary"):
+    render_hero(tr("AI Research Lab"), tr("Explore any motion from both sides before you step on stage"))
+    research_topic = st.text_input(tr("Debate motion"), value="Artificial intelligence should be regulated in education")
+    if st.button(f"🧠{tr(' Generate research brief')}", type="primary"):
         if require_api_key():
             try:
                 with st.spinner("Building your debate preparation brief..."):
@@ -756,7 +834,7 @@ elif page == "AI Research Lab":
         st.markdown(st.session_state.research_result)
         pdf_bytes = create_brief_pdf(research_topic,st.session_state.research_result)
         st.download_button(
-            label="📄 Download Research Brief (.pdf)",
+            label=f"📄{tr(' Download research brief (PDF)')}",
             data=pdf_bytes,
             file_name="The_Orator_Research_Brief.pdf",
             mime="application/pdf"
@@ -767,15 +845,15 @@ elif page == "AI Research Lab":
 # ---------------------------- Performance Lab ----------------------------
 
 elif page == "Performance Lab":
-    render_hero("Performance Lab", "Understand your progress across practice sessions.")
+    render_hero(tr("Performance Lab"), tr("Track your growth across sessions."))
     history = load_sessions()
     if history.empty:
         st.info("Complete at least one evaluated debate to unlock your analytics.")
     else:
         c1, c2, c3 = st.columns(3)
-        c1.metric("Sessions", len(history))
-        c2.metric("Average score", f"{history['score'].mean():.1f}/10")
-        c3.metric("Highest score", f"{history['score'].max():.1f}/10")
+        c1.metric(tr("Practice sessions"), len(history))
+        c2.metric(tr("Average score"), f"{history['score'].mean():.1f}/10")
+        c3.metric(tr("Personal best"), f"{history['score'].max():.1f}/10")
         plot_df = history.sort_values("id")
         line = alt.Chart(plot_df).mark_line(point=True).encode(
             x=alt.X("id:Q", title="Practice session"),
@@ -833,7 +911,7 @@ elif page == "Performance Lab":
     
         verdict = "Take 2 (Stronger Vocal Energy & Projection)" if (e2 + p2) >= (e1 + p1) else "Take 1 (Higher Initial Vocal Energy)"
         st.success(f"🏅 **Verdict:** {verdict}")
-        st.markdown("### Compare two attempts")
+        st.markdown(f"###{tr( "Compare two attempts")}")
         if not history.empty:
             if "id" not in history.columns:
                 history = history.reset_index(drop=True)
@@ -843,12 +921,12 @@ elif page == "Performance Lab":
             ids = []
 
         if len(ids) >= 2:
-            first_id = st.selectbox("Earlier attempt", ids, index=max(0, len(ids)-2), format_func=lambda x: f"Session #{x}")
-            second_id = st.selectbox("Later attempt", ids, index=len(ids)-1, format_func=lambda x: f"Session #{x}")
+            first_id = st.selectbox(tr("Earlier attempt"), ids, index=max(0, len(ids)-2), format_func=lambda x: f"Session #{x}")
+            second_id = st.selectbox(tr("Later attempt"), ids, index=len(ids)-1, format_func=lambda x: f"Session #{x}")
             first = history[history["id"] == first_id].iloc[0]
             second = history[history["id"] == second_id].iloc[0]
             delta=float(second.score)-float(first.score)
-            st.metric("Score difference", f"{delta:+.1f} points")
+            st.metric(tr("Score difference"), f"{delta:+.1f} points")
             compare = pd.DataFrame({
                 "Attempt": ["Earlier", "Later"],
                 "Score": [first.score, second.score]
@@ -869,7 +947,7 @@ elif page == "Performance Lab":
 # ---------------------------- Challenges ----------------------------
 
 elif page == "Challenges":
-    render_hero("Debate Challenges", "Build quick thinking, structure and confidence through short practice tasks.")
+    render_hero(tr("Challenges"), tr("Sharpen your instincts under pressure."))
     challenge_topics = [
         "Should school uniforms be optional?",
         "Should cities prioritize cycling over private cars?",
@@ -897,7 +975,7 @@ elif page == "Challenges":
 # ---------------------------- Session Library ----------------------------
 
 elif page == "Session Library":
-    render_hero("Session Library", "Your saved practice history, stored locally on this device.")
+    render_hero(tr("Session Library"), tr("Browse and review all saved practice rounds"))
     history = load_sessions()
     if history.empty:
         st.info("No saved sessions yet. Your evaluated debates will appear here.")
