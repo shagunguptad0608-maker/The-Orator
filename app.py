@@ -463,7 +463,7 @@ UI_LABELS = [
     "Unique Username", "4-Digit PIN", "Continue",
     "Logged in as", "Logout"
 ]
-]
+
 
 @st.cache_data(show_spinner=False)
 def get_ui_translations(target_lang, _api_key, model_name):
