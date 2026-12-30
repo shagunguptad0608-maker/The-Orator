@@ -491,10 +491,11 @@ def tr(text):
         st.session_state.get("model_name", DEFAULT_MODEL),
     )
     return translations.get(text, text)
-    _orig_button = st.button
-def _tr_button(label, *args, **kwargs):
-    return _orig_button(tr(label), *args, **kwargs)
-st.button = _tr_button
+if not hasattr(st, "_orig_button"):
+    st._orig_button = st.button
+    def _tr_button(label, *args, **kwargs):
+        return st._orig_button(tr(label), *args, **kwargs)
+    st.button = _tr_button
 # ---------------------------- Sidebar ----------------------------
 
 with st.sidebar:
