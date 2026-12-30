@@ -461,7 +461,11 @@ UI_LABELS = [
     "Sign in or create a unique student account to access your private debate workspace.",
     "Mode", "Login", "Create Unique Account",
     "Unique Username", "4-Digit PIN", "Continue",
-    "Logged in as", "Logout"
+    "Logged in as", "Logout",
+    "Explore any motion from both sides before you step on stage",
+    "Generate research brief",
+    "Building your debate preparation brief...",
+    "The Orator • An educational practice tool. AI scores and feedback are estimates, not official debate adjudications or verified research."
 ]
 
 
@@ -826,7 +830,7 @@ elif page == "AI Research Lab":
     if st.button(f"🧠{tr(' Generate research brief')}", type="primary"):
         if require_api_key():
             try:
-                with st.spinner("Building your debate preparation brief..."):
+                with st.spinner(tr("Building your debate preparation brief...")):
                     st.session_state.research_result = research_brief(
                         api_key, st.session_state.model_name, research_topic,response_lang
                     )
@@ -842,7 +846,7 @@ elif page == "AI Research Lab":
             mime="application/pdf"
         )
         
-        st.warning("AI-generated research suggestions are not verified citations. Independently check every statistic, quotation and factual claim before using it in a competition.")
+        st.warning(tr("AI-generated research suggestions are not verified citations. Independently check every statistic, quotation and factual claim before using it in a competition."))
 
 # ---------------------------- Performance Lab ----------------------------
 
