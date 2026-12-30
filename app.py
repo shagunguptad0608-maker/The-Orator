@@ -466,21 +466,25 @@ UI_LABELS = [
 
 
 @st.cache_data(show_spinner=False)
-def get_ui_translations(target_lang, _api_key, model_name):
-    if target_lang == "English" or not _api_key:
+def get_ui_translations(target_lang, api_key, model_name):
+    if target_lang == "English" or not api_key:
         return {}
-    try:
-        client = get_client(_api_key)
-        prompt = (
-            f"Translate the following JSON list of UI strings into {target_lang}. "
-            f"Return ONLY a valid JSON object mapping each exact English string to its {target_lang} translation.\n\n"
-            f"{json.dumps(UI_LABELS)}"
-        )
-        raw = generate_text(client, model_name, prompt, json_mode=True)
-        return extract_json(raw)
-    except Exception:
-        return {}
-
+    client = get_client(api_key)
+    merged = {}
+    for i in range(0, len(UI_LABELS), 20):
+        batch = UI_LABELS[i:i+20]
+        try:
+            prompt = (
+                f"Translate each string in this JSON list into {target_lang}. "
+                f"Return ONLY a valid JSON object mapping each exact English string to its {target_lang} translation.\n\n"
+                f"{json.dumps(batch)}"
+            )
+            raw = generate_text(client, model_name, prompt, json_mode=True)
+            merged.update(extract_json(raw))
+        except Exception:
+            continue
+    return merged
+                
 def tr(text):
     lang = st.session_state.get("response_lang", "English")
     if lang == "English":
@@ -636,13 +640,14 @@ if "current_user" not in st.session_state:
     st.session_state.current_user = None
 
 if st.session_state.current_user is None:
-    st.markdown("## 🎙️ The Orator — Student Login")
-    st.caption("Sign in or create a unique student account to access your private debate workspace.")
-    auth_mode = st.radio("Mode", ["Login", "Create Unique Account"], horizontal=True)
-    in_user = st.text_input("Unique Username", placeholder="e.g., student_01")
-    in_pin = st.text_input("4-Digit PIN", type="password", max_chars=8)
+    st.markdown(f"## 🎙️ {tr('The Orator — Student Login')}")
+    st.caption(tr("Sign in or create a unique student account to access your private debate workspace."))
+    auth_mode = st.radio(tr("Mode"), ["Login", "Create Unique Account"], format_func=tr, horizontal=True)
+    in_user = st.text_input(tr("Unique Username"), placeholder="e.g., student_01")
+    in_pin = st.text_input(tr("4-Digit PIN"), type="password", max_chars=8)
 
-    if st.button("Continue", type="primary", use_container_width=True):
+    if st.button(tr("Continue"), type="primary", use_container_width=True):
+
         if auth_mode == "Create Unique Account":
             ok, msg = register_user(in_user, in_pin)
             if ok:
